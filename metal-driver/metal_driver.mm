@@ -464,6 +464,9 @@ class MetalDriver final : public rex::gpu::IXenosGraphicsDriver {
         presenter->AddUIDrawerFromUIThread(&overlay_drawer_, 0);
       });
     }
+#if TARGET_OS_IPHONE
+    ObserveAppActivity();
+#endif
     return {};
   }
 
@@ -471,6 +474,9 @@ class MetalDriver final : public rex::gpu::IXenosGraphicsDriver {
     if (!graphics_system_) {
       return;
     }
+#if TARGET_OS_IPHONE
+    StopObservingAppActivity();
+#endif
     host_->Close();
     xe::ui::Presenter::SetGuestOutputRefreshObserver(nullptr);
     if (window_) {
@@ -507,7 +513,7 @@ class MetalDriver final : public rex::gpu::IXenosGraphicsDriver {
   }
 
   bool BeginPresent() override {
-    if (!window_) {
+    if (!window_ || gpu_paused_.load(std::memory_order_acquire)) {
       return false;
     }
     app_context_->Pump();
@@ -541,6 +547,127 @@ class MetalDriver final : public rex::gpu::IXenosGraphicsDriver {
       XELOGE("UI thread call failed: {}", ran.error().message);
     }
   }
+
+#if TARGET_OS_IPHONE
+  // iOS refuses GPU work from an app that is not in the foreground, and work in flight when the
+  // app is suspended leaves the renderer waiting forever. While the app is inactive, the GPU
+  // worker finishes what it submitted and then waits, and nothing is presented (as XeniOS does).
+  struct GpuPauseHold {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool reached = false;
+    bool release = false;
+  };
+
+  void ObserveAppActivity() {
+    if (pause_queue_) {
+      return;
+    }
+    pause_queue_ = dispatch_queue_create("rex.metal.background-pause", DISPATCH_QUEUE_SERIAL);
+    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    MetalDriver* driver = this;
+    resign_observer_ = [center addObserverForName:UIApplicationWillResignActiveNotification
+                                           object:nil
+                                            queue:nil
+                                       usingBlock:^(NSNotification*) {
+                                         driver->gpu_paused_.store(true, std::memory_order_release);
+                                         dispatch_async(driver->pause_queue_, ^{
+                                           driver->PauseGpuNow();
+                                         });
+                                       }];
+    active_observer_ = [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                                           object:nil
+                                            queue:nil
+                                       usingBlock:^(NSNotification*) {
+                                         dispatch_async(driver->pause_queue_, ^{
+                                           driver->ResumeGpuNow();
+                                         });
+                                       }];
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+      gpu_paused_.store(true, std::memory_order_release);
+      dispatch_async(pause_queue_, ^{
+        driver->PauseGpuNow();
+      });
+    }
+  }
+
+  void StopObservingAppActivity() {
+    if (!pause_queue_) {
+      return;
+    }
+    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    if (resign_observer_) {
+      [center removeObserver:resign_observer_];
+      resign_observer_ = nil;
+    }
+    if (active_observer_) {
+      [center removeObserver:active_observer_];
+      active_observer_ = nil;
+    }
+    MetalDriver* driver = this;
+    dispatch_sync(pause_queue_, ^{
+      driver->ResumeGpuNow();
+    });
+    pause_queue_ = nil;
+  }
+
+  // Pause queue.
+  void PauseGpuNow() {
+    if (!graphics_system_) {
+      return;
+    }
+    xe::gpu::CommandProcessor* processor = graphics_system_->command_processor();
+    if (!processor) {
+      return;
+    }
+    auto hold = std::make_shared<GpuPauseHold>();
+    {
+      std::lock_guard lock(pause_mutex_);
+      if (pause_hold_) {
+        return;
+      }
+      pause_hold_ = hold;
+    }
+    processor->CallInThread([hold, processor] {
+      xe::gpu::metal::MetalGraphicsSystem::AwaitGpuIdleOnWorkerThread(processor);
+      std::unique_lock lock(hold->mutex);
+      hold->reached = true;
+      hold->cv.notify_all();
+      hold->cv.wait(lock, [&hold] { return hold->release; });
+    });
+    std::unique_lock lock(hold->mutex);
+    if (hold->cv.wait_for(lock, std::chrono::seconds(3), [&hold] { return hold->reached; })) {
+      XELOGI("Metal: GPU idle and held while the app is inactive");
+    } else {
+      XELOGW("Metal: the GPU worker did not reach a pause point in 3 s");
+    }
+  }
+
+  // Pause queue.
+  void ResumeGpuNow() {
+    std::shared_ptr<GpuPauseHold> hold;
+    {
+      std::lock_guard lock(pause_mutex_);
+      hold = std::move(pause_hold_);
+    }
+    if (hold) {
+      {
+        std::lock_guard lock(hold->mutex);
+        hold->release = true;
+      }
+      hold->cv.notify_all();
+      XELOGI("Metal: GPU resumed");
+    }
+    gpu_paused_.store(false, std::memory_order_release);
+  }
+
+  dispatch_queue_t pause_queue_ = nil;
+  id resign_observer_ = nil;
+  id active_observer_ = nil;
+  std::mutex pause_mutex_;
+  std::shared_ptr<GpuPauseHold> pause_hold_;
+#endif
+  std::atomic<bool> gpu_paused_{false};
 
   static inline MetalDriver* current_ = nullptr;
   rex::IDriverContext* context_ = nullptr;

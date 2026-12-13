@@ -1,0 +1,108 @@
+diff --git a/src/base/crash.cpp b/src/base/crash.cpp
+index 1386b584..90bb2c7b 100644
+--- a/src/base/crash.cpp
++++ b/src/base/crash.cpp
+@@ -144,6 +144,93 @@ void LogStackCodeAddresses(const HostThreadContext& context) {
+   }
+ }
+ 
++#if REX_ARCH_ARM64
++// Guest state for a fault in recompiled code. Recompiled functions take (PPCContext&, u8* base);
++// the context holds r0..r31 as u64 at offsets 0..255 and lr at 256.
++u32 GuestWord(u64 base, u32 guest) {
++  const u64 host = base + guest;
++  if (!detail::IsReadable(host, 4)) {
++    return 0;
++  }
++  u32 value = 0;
++  std::memcpy(&value, std::bit_cast<const void*>(host), 4);
++  return __builtin_bswap32(value);
++}
++
++bool IsGuestPointer(u64 value) {
++  return value >= 0x30000000 && value < 0xE0000000;
++}
++
++void DumpGuest(u64 base, u32 guest, u32 size, std::string_view label) {
++  Line("  {} @ {:08X}:", label, guest);
++  for (u32 row = 0; row < size; row += 16) {
++    if (!detail::IsReadable(base + guest + row, 16)) {
++      Line("    +{:03X}: unreadable", row);
++      return;
++    }
++    Line("    +{:03X}: {:08X} {:08X} {:08X} {:08X}", row, GuestWord(base, guest + row),
++         GuestWord(base, guest + row + 4), GuestWord(base, guest + row + 8),
++         GuestWord(base, guest + row + 12));
++  }
++}
++
++void LogGuestState(const HostThreadContext& context) {
++  u64 base = 0x7000000000ull;
++  for (u32 i = 0; i < 31; ++i) {
++    const u64 v = context.x[i];
++    if (v >= (1ull << 36) && !(v & 0xFFFFFFFFull) && detail::IsReadable(v + 0x82000000ull, 4)) {
++      base = v;
++      break;
++    }
++  }
++  const u64* ctx = nullptr;
++  u32 ctx_reg = 0;
++  for (u32 i = 0; i < 31 && !ctx; ++i) {
++    const u64 v = context.x[i];
++    if (v < 0x100000000ull || v >= base || v % 8 || !detail::IsReadable(v, 264)) {
++      continue;
++    }
++    const u64* r = std::bit_cast<const u64*>(v);
++    const u32 lr = static_cast<u32>(r[32]);
++    if (!(r[1] >> 32) && IsGuestPointer(r[1]) && lr >= 0x82000000 && lr < 0x8A000000) {
++      ctx = r;
++      ctx_reg = i;
++    }
++  }
++  if (!ctx) {
++    Line("guest state: no PPC context found (base {:#x})", base);
++    return;
++  }
++  Line("guest state: context in x{} ({:#x}), base {:#x}, lr {:08X}", ctx_reg,
++       std::bit_cast<u64>(ctx), base, static_cast<u32>(ctx[32]));
++  for (u32 i = 0; i < 32; i += 4) {
++    Line("    r{:<2}={:08X} r{:<2}={:08X} r{:<2}={:08X} r{:<2}={:08X}", i,
++         static_cast<u32>(ctx[i]), i + 1, static_cast<u32>(ctx[i + 1]), i + 2,
++         static_cast<u32>(ctx[i + 2]), i + 3, static_cast<u32>(ctx[i + 3]));
++  }
++  for (u32 i = 0; i < 32; ++i) {
++    const u32 v = static_cast<u32>(ctx[i]);
++    if (i != 1 && IsGuestPointer(v)) {
++      char label[16];
++      DumpGuest(base, (v & ~3u) - 32, 128, FormatInto(label, "r{}-32", i));
++    }
++  }
++  Line("guest frames (back chain, saved lr):");
++  u32 sp = static_cast<u32>(ctx[1]);
++  for (u32 depth = 0; depth < 40; ++depth) {
++    const u32 next = GuestWord(base, sp);
++    if (!IsGuestPointer(next) || next <= sp || next - sp > 0x10000) {
++      break;
++    }
++    Line("  [{:2}] sp {:08X} caller sp {:08X} saved lr {:08X}", depth, sp, next,
++         GuestWord(base, next - 8));
++    char label[24];
++    DumpGuest(base, sp, std::min<u32>(next - sp, 256), FormatInto(label, "frame {}", depth));
++    sp = next;
++  }
++}
++#endif
++
+ std::string TypeName(const std::type_info& type) {
+ #if REX_PLATFORM_WIN32
+   return type.name();
+@@ -239,6 +326,9 @@ void ReportFault(const FaultReport& fault) {
+   if (fault.context) {
+     LogRegisters(*fault.context);
+     LogStackCodeAddresses(*fault.context);
++#if REX_ARCH_ARM64
++    LogGuestState(*fault.context);
++#endif
+   }
+   if (!g_raw_output) {
+     log::GetLoggerInstance().TryFlush(kLogTimeout);

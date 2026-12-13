@@ -1,0 +1,66 @@
+diff --git a/src/hid/sdl3/sdl3_input_driver.cpp b/src/hid/sdl3/sdl3_input_driver.cpp
+index c7395cd9..fba38058 100644
+--- a/src/hid/sdl3/sdl3_input_driver.cpp
++++ b/src/hid/sdl3/sdl3_input_driver.cpp
+@@ -183,6 +183,7 @@ struct SDL3InputDriver::State {
+ 
+   std::atomic<bool> events_up{false};
+   std::atomic<bool> gamepad_up{false};
++  std::atomic<bool> paddles{false};
+ 
+   static bool EventWatch(void* userdata, SDL_Event* event);
+   void HandleEvent(const SDL_Event& event);
+@@ -370,7 +371,12 @@ void SDL3InputDriver::State::OnButtonLocked(const SDL_Event& event) {
+   if (!controller || event.gbutton.button >= kButtonLookup.size()) {
+     return;
+   }
+-  const u16 bit = kButtonLookup[event.gbutton.button];
++  // The back paddles map to face buttons only when hid.sdl.paddles is on.
++  const bool paddle = event.gbutton.button >= SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1 &&
++                      event.gbutton.button <= SDL_GAMEPAD_BUTTON_LEFT_PADDLE2;
++  const u16 bit = paddle && !paddles.load(std::memory_order_relaxed)
++                      ? u16{0}
++                      : kButtonLookup[event.gbutton.button];
+   if (event.gbutton.down) {
+     controller->state.buttons = static_cast<u16>(controller->state.buttons | bit);
+     controller->presses = static_cast<u16>(controller->presses | bit);
+@@ -420,6 +426,9 @@ Result<void> SDL3InputDriver::Initialize(IDriverContext& context) {
+   state_ = std::make_shared<State>();
+   state_->context = &context;
+   state_->running = true;
++  paddles_watch_ = paddles.Bind([state = state_](const bool& enabled) {
++    state->paddles.store(enabled, std::memory_order_relaxed);
++  });
+ 
+   std::filesystem::path mappings = mappings_file.Get();
+   const Result<void> ran =
+@@ -479,6 +488,7 @@ void SDL3InputDriver::Shutdown() {
+   }
+   state_->running = false;
+   background_watch_.Reset();
++  paddles_watch_.Reset();
+   state_->context->GetSettingsRegistry().Unregister(*this);
+   std::shared_ptr<State> state = std::move(state_);
+   const Result<void> ran = state->context->RunOnUIThread([state]() {
+diff --git a/src/hid/sdl3/sdl3_input_driver.h b/src/hid/sdl3/sdl3_input_driver.h
+index adef7f6b..1dd888f2 100644
+--- a/src/hid/sdl3/sdl3_input_driver.h
++++ b/src/hid/sdl3/sdl3_input_driver.h
+@@ -36,6 +36,9 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
+               "SDL gamepad mappings file", kInitOnly);
+   REX_SETTING(bool, background_events, false,
+               "Pads keep working while the window does not have focus");
++  REX_SETTING(bool, paddles, false,
++              "Back paddles (Elite, GameSir G8 and similar) act as A, B, X and Y. Off by default "
++              "so holding the controller does not press them");
+ 
+   SDL3InputDriver();
+ 
+@@ -55,6 +58,7 @@ class SDL3InputDriver final : public IInputDriver, public SettingOwner {
+   struct State;
+   std::shared_ptr<State> state_;
+   ScopeGuard background_watch_;
++  ScopeGuard paddles_watch_;
+ };
+ 
+ class SDL3InputProvider final : public IModule, public IDriverModule {

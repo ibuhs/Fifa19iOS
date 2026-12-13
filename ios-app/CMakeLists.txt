@@ -79,7 +79,8 @@ target_include_directories(fifa19_remoteio PRIVATE "${REXGLUE_SDK}/include")
 target_compile_options(fifa19_remoteio PRIVATE -fexperimental-library -fno-char8_t -fobjc-arc)
 target_link_libraries(fifa19_remoteio PRIVATE
   "${REXGLUE_IOS_LIB_DIR}/librexbase.dylib" objc
-  "-framework Foundation" "-framework AVFoundation" "-framework AudioToolbox")
+  "-framework Foundation" "-framework AVFoundation" "-framework AudioToolbox"
+  "-framework UIKit")
 add_dependencies(fifa19 fifa19_remoteio)
 
 # The three executables the game loads after start, each as its own library next to the runtime.

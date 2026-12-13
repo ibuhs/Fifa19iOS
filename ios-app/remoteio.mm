@@ -1,5 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <UIKit/UIKit.h>
 
 #include <algorithm>
 #include <array>
@@ -108,11 +109,15 @@ class RemoteIODriver final : public IAudioDriver {
     if (const OSStatus result = AudioOutputUnitStart(unit_)) {
       return Fail("start", result);
     }
+    lost_.store(false, std::memory_order_release);
+    opened_at_ = Clock::now();
+    ObserveSession();
     REXAPU_INFO("RemoteIO audio opened at {} Hz, {} channels", kAudioSampleRate, kChannels);
     return kChannels;
   }
 
   void CloseDevice() override {
+    StopObservingSession();
     if (unit_) {
       AudioOutputUnitStop(unit_);
       AudioUnitUninitialize(unit_);
@@ -131,6 +136,9 @@ class RemoteIODriver final : public IAudioDriver {
   }
 
   bool IsDeviceLost() const override {
+    if (unit_ && lost_.load(std::memory_order_acquire)) {
+      return true;
+    }
     UInt32 running = false;
     UInt32 size = sizeof(running);
     return unit_ && (AudioUnitGetProperty(unit_, kAudioOutputUnitProperty_IsRunning,
@@ -139,6 +147,68 @@ class RemoteIODriver final : public IAudioDriver {
   }
 
  private:
+  // iOS can leave the unit "running" with an inactive session after the app returns from the
+  // background, an interruption or a change of output (headphones), so nothing is heard. Report
+  // the device lost then, and the audio system closes it and opens it again.
+  void MarkLost(const char* reason) {
+    if (!lost_.exchange(true, std::memory_order_acq_rel)) {
+      REXAPU_INFO("RemoteIO reopening after {}", reason);
+    }
+  }
+
+  void ObserveSession() {
+    StopObservingSession();
+    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    RemoteIODriver* driver = this;
+    NSMutableArray* tokens = [NSMutableArray array];
+    [tokens addObject:[center addObserverForName:UIApplicationDidBecomeActiveNotification
+                                          object:nil
+                                           queue:nil
+                                      usingBlock:^(NSNotification*) {
+                                        driver->MarkLost("the app became active");
+                                      }]];
+    [tokens addObject:[center addObserverForName:AVAudioSessionInterruptionNotification
+                                          object:nil
+                                           queue:nil
+                                      usingBlock:^(NSNotification* note) {
+                                        const auto type = [note.userInfo[AVAudioSessionInterruptionTypeKey]
+                                            unsignedIntegerValue];
+                                        driver->MarkLost(type == AVAudioSessionInterruptionTypeEnded
+                                                             ? "an audio interruption ended"
+                                                             : "an audio interruption");
+                                      }]];
+    [tokens addObject:[center addObserverForName:AVAudioSessionRouteChangeNotification
+                                          object:nil
+                                           queue:nil
+                                      usingBlock:^(NSNotification* note) {
+                                        const auto reason = static_cast<AVAudioSessionRouteChangeReason>(
+                                            [note.userInfo[AVAudioSessionRouteChangeReasonKey]
+                                                unsignedIntegerValue]);
+                                        if (reason == AVAudioSessionRouteChangeReasonCategoryChange ||
+                                            Clock::now() - driver->opened_at_ < std::chrono::seconds(1)) {
+                                          return;
+                                        }
+                                        driver->MarkLost("an audio route change");
+                                      }]];
+    [tokens addObject:[center addObserverForName:AVAudioSessionMediaServicesWereResetNotification
+                                          object:nil
+                                           queue:nil
+                                      usingBlock:^(NSNotification*) {
+                                        driver->MarkLost("a media services reset");
+                                      }]];
+    observers_ = tokens;
+  }
+
+  void StopObservingSession() {
+    if (!observers_) {
+      return;
+    }
+    for (id token in observers_) {
+      [NSNotificationCenter.defaultCenter removeObserver:token];
+    }
+    observers_ = nil;
+  }
+
   static Result<u32> SessionError(NSError* error) {
     NSString* description = error.localizedDescription;
     const char* message = description.UTF8String;
@@ -196,6 +266,9 @@ class RemoteIODriver final : public IAudioDriver {
   std::atomic<u64> writer_{0};
   std::atomic<u64> reader_{0};
   std::atomic<u32> underruns_{0};
+  std::atomic<bool> lost_{false};
+  Clock::time_point opened_at_{};
+  NSArray* observers_ = nil;
   std::jthread mixer_;
 };
 

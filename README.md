@@ -178,9 +178,15 @@ local/build-mac/fifa19 --app.root="$PWD/local/mac-run" \
 
 **Touch controls.** The landscape overlay provides two analog sticks, a D-pad, ABXY, both bumpers and triggers, stick clicks, View and Menu. Tap **Layout** to drag individual controls, then **Done** to play. Positions are saved, and **Reset** restores the default layout. The layout is the generic one shared by these ports and has not been tuned for this game.
 
-**Fit and Fill.** The switch keeps the original aspect ratio (**Fit**) or stretches the image to the full display (**Fill**).
+**Settings.** Tap the top-right corner of the screen to open the settings panel. The tap area is invisible, so nothing covers the game.
 
-**Performance HUD.** The panel shows FPS, the app's CPU share, GPU use, memory footprint and the iOS [thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum). The gear button opens the settings panel, where the HUD can be turned off.
+**Fit and Fill.** The **Screen** setting keeps the original aspect ratio (**Fit**) or stretches the image to the full display (**Fill**).
+
+**Performance HUD.** The panel shows FPS, the app's CPU share, GPU use, memory footprint and the iOS [thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum). It can be turned off in the settings panel.
+
+**Controllers.** Back paddles (Xbox Elite, GameSir G8 and similar) are ignored by default, because holding the controller presses them and fires passes and shots. Turn on **Controller Back Paddles** in the settings panel to map them to A, B, X and Y again.
+
+**Leaving the app.** When the app goes to the background, the Metal driver lets the GPU finish its work and holds it until the app is active again, because iOS refuses GPU work from the background. Audio reopens when the app returns, after an interruption such as a call, and when the output changes, for example when headphones are connected.
 
 ## Performance
 
@@ -238,12 +244,17 @@ The game loads three more executables from the disc after it starts, two of them
 | [0014](runtime-patches/0014-no-placeholder-pipelines.patch) | No render-thread stalls for shader compilation |
 | [0015](runtime-patches/0015-reset-gpu-ring-on-initialization.patch) | Reset both GPU ring positions when a ring is initialized again |
 | [0016](runtime-patches/0016-memexport-readback-changed-words.patch) | Copy back only the words a shader export changed |
+| [0017](runtime-patches/0017-physical-heap-release-race.patch) | Release, decommit and protect physical memory without racing allocations (upstream [971e765a](https://github.com/rexglue/rexglue-sdk/commit/971e765a), issue #715) |
+| [0018](runtime-patches/0018-optional-back-paddles.patch) | `hid.sdl.paddles`: back paddles are ignored unless turned on |
+| [0019](runtime-patches/0019-guest-state-in-crash-reports.patch) | Crash reports on ARM64 include the guest registers, memory around guest pointers and the guest stack frames |
 
 The patches are shared with the other ports they were written for. Patches 0007 to 0016 affect the Vulkan fallback driver only.
 
 ### Audio
 
 The [iOS audio driver](ios-app/remoteio.mm) feeds a stereo RemoteIO device from a small ring buffer. A separate thread asks ReXGlue for 256 samples every 5.33 ms, matching the Xbox audio frame interval, and the device callback only copies available samples.
+
+iOS can leave the RemoteIO unit reporting that it is running while the audio session is inactive, so nothing is heard. The driver reports the device as lost when the app becomes active, after an audio interruption, after an output change and after a media services reset. ReXGlue then closes the device and opens it again.
 
 ## Repository layout
 

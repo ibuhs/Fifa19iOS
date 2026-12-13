@@ -30,6 +30,7 @@ constexpr Choice kTextureFiltering[] = {{"Game", "-1"}, {"Off", "0"}, {"2×", "2
 constexpr Choice kCommandBatching[] = {{"Off", "true"}, {"On", "false"}};
 constexpr Choice kDisplayDensity[] = {{"Reduced", "false"}, {"Native", "true"}};
 constexpr Choice kGammaTarget[] = {{"sRGB", "false"}, {"16-bit", "true"}};
+constexpr Choice kPaddles[] = {{"Off", "false"}, {"On", "true"}};
 constexpr GraphicsOption kGraphicsOptions[] = {
     {"Frame Rate Limit", "gpu.frame_limit", nullptr, kFrameRate, false},
     {"GPU Readback", "gpu.xenos.readback_resolve", nullptr, kReadback, false},
@@ -42,6 +43,7 @@ constexpr GraphicsOption kGraphicsOptions[] = {
     {"Render Resolution (Next Launch)", "gpu.resolution_scale_x", "gpu.resolution_scale_y",
      kResolution, true},
     {"Antialiasing (Next Launch)", "gpu.xenos.swap_post_effect", nullptr, kAntialiasing, true},
+    {"Controller Back Paddles", "hid.sdl.paddles", nullptr, kPaddles, false},
 };
 
 NSString* SettingKey(const GraphicsOption& option) {
@@ -123,7 +125,8 @@ UISegmentedControl* GraphicsControl(const GraphicsOption& option, std::string_vi
 }
 }  // namespace
 
-UIView* CreateGameSettingsPanel(BOOL showHUD, void (^setHUDVisible)(BOOL), void (^close)(void)) {
+UIView* CreateGameSettingsPanel(BOOL showHUD, void (^setHUDVisible)(BOOL), BOOL fillAvailable,
+                                BOOL fill, BOOL (^setFill)(BOOL), void (^close)(void)) {
   UIView* backdrop = [UIView new];
   backdrop.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
   backdrop.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
@@ -186,6 +189,15 @@ UIView* CreateGameSettingsPanel(BOOL showHUD, void (^setHUDVisible)(BOOL), void 
     [rows.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
     [rows.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
   ]];
+
+  UISegmentedControl* screen = [[UISegmentedControl alloc] initWithItems:@[@"Fit", @"Fill"]];
+  screen.enabled = fillAvailable;
+  screen.selectedSegmentIndex = fill ? 1 : 0;
+  [screen addAction:[UIAction actionWithHandler:^(UIAction* action) {
+    auto* control = (UISegmentedControl*)action.sender;
+    control.selectedSegmentIndex = setFill(control.selectedSegmentIndex == 1) ? 1 : 0;
+  }] forControlEvents:UIControlEventValueChanged];
+  AddSettingRow(rows, @"Screen", screen);
 
   auto& registry = rex::GetSettingsRegistry();
   for (const GraphicsOption& option : kGraphicsOptions) {

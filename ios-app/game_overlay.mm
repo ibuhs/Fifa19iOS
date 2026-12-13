@@ -277,10 +277,12 @@ NSString* ThermalLabel(NSProcessInfoThermalState state) {
     _layoutButton = [self toolbarButton:@"Layout" action:@selector(toggleLayoutEditor)];
     _resetButton = [self toolbarButton:@"Reset" action:@selector(resetLayout)];
     _resetButton.hidden = YES;
+    // An invisible tap area in the top-right corner opens the settings, so nothing covers the
+    // game. Fit and Fill moved into the settings panel.
     _settingsButton = [self toolbarButton:nil action:@selector(openSettings)];
     _settingsButton.accessibilityLabel = @"Settings";
-    _settingsButton.tintColor = UIColor.whiteColor;
-    [_settingsButton setImage:[UIImage systemImageNamed:@"gearshape"] forState:UIControlStateNormal];
+    _settingsButton.backgroundColor = UIColor.clearColor;
+    _displayMode.hidden = YES;
     _move.movement = ^(CGPoint value) { [weakOverlay moveStick:SDL_GAMEPAD_AXIS_LEFTX to:value]; };
     _aim.movement = ^(CGPoint value) { [weakOverlay moveStick:SDL_GAMEPAD_AXIS_RIGHTX to:value]; };
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(clearControls)
@@ -331,12 +333,21 @@ NSString* ThermalLabel(NSProcessInfoThermalState state) {
   SDL_UpdateJoysticks();
   _controls.hidden = YES;
   __weak GameOverlay* weakOverlay = self;
+  [self updateDisplayMode];
   _settingsPanel = CreateGameSettingsPanel(!_stats.hidden, ^(BOOL visible) {
     GameOverlay* overlay = weakOverlay;
     if (overlay) {
       overlay->_stats.hidden = !visible;
       [NSUserDefaults.standardUserDefaults setBool:!visible forKey:kHideStatsPreference];
     }
+  }, _displayMode.enabled, _displayMode.selectedSegmentIndex == 1, ^BOOL(BOOL fill) {
+    GameOverlay* overlay = weakOverlay;
+    if (!overlay) {
+      return NO;
+    }
+    overlay->_displayMode.selectedSegmentIndex = fill ? 1 : 0;
+    [overlay changeDisplayMode:overlay->_displayMode];
+    return overlay->_displayMode.selectedSegmentIndex == 1;
   }, ^{ [weakOverlay closeSettings]; });
   _settingsPanel.frame = self.bounds;
   _settingsPanel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -378,8 +389,11 @@ NSString* ThermalLabel(NSProcessInfoThermalState state) {
   _stats.frame = CGRectMake(CGRectGetMinX(safe) + 8, top, 114, 88);
   _shaderBanner.frame = CGRectMake(CGRectGetMidX(safe) - 100, top, 200, 26);
   _displayMode.frame = CGRectMake(displayX, top, 112, 44);
-  _settingsButton.frame = CGRectMake(displayX - 52, top, 44, 44);
-  _layoutButton.frame = CGRectMake(_editingLayout ? toolbarRight - 72 : displayX - 132, top, 72, 44);
+  // The invisible settings area covers the top-right corner, out to the screen edge.
+  const CGFloat settingsWidth = CGRectGetMaxX(self.bounds) - (toolbarRight - 64);
+  _settingsButton.frame = CGRectMake(toolbarRight - 64, 0, settingsWidth, top + 56);
+  _layoutButton.frame = CGRectMake(_editingLayout ? toolbarRight - 72 : toolbarRight - 64 - 8 - 72,
+                                   top, 72, 44);
   _resetButton.frame = CGRectMake(CGRectGetMinX(_layoutButton.frame) - 80, top, 72, 44);
   _move.frame = CGRectMake(left, bottom - stickSize, stickSize, stickSize);
   _aim.frame = CGRectMake(right - stickSize, bottom - stickSize, stickSize, stickSize);
@@ -457,7 +471,7 @@ NSString* ThermalLabel(NSProcessInfoThermalState state) {
   }
   [_layoutButton setTitle:editing ? @"Done" : @"Layout" forState:UIControlStateNormal];
   _resetButton.hidden = !editing;
-  _displayMode.hidden = editing;
+  _displayMode.hidden = YES;
   _settingsButton.hidden = editing;
   [self setNeedsLayout];
 }
