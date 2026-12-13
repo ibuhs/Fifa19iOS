@@ -1,4 +1,7 @@
+#import "background_shaders.h"
 #import "game_settings.h"
+
+#include "../renderer_options.h"
 
 #include <algorithm>
 #include <span>
@@ -197,6 +200,10 @@ UIView* CreateGameSettingsPanel(BOOL showHUD, void (^setHUDVisible)(BOOL), void 
     const std::string selected = saved ? saved->value : (*setting)->GetText();
     AddSettingRow(rows, [NSString stringWithUTF8String:option.title], GraphicsControl(option, selected));
   }
+
+  AddSettingRow(rows, @"Background shader compilation",
+                background_shaders::Control(fifa19::kBackgroundByDefault));
+  [rows addArrangedSubview:background_shaders::Help()];
 
   UISwitch* hud = [UISwitch new];
   hud.on = showHUD;

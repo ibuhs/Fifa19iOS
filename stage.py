@@ -67,6 +67,7 @@ def main() -> int:
         (work_dir / "src").mkdir(exist_ok=True)
         write_if_changed(work_dir / "CMakeLists.txt", (PROJECT / "mac-app/CMakeLists.txt").read_bytes())
         write_if_changed(work_dir / "src/main.cpp", (PROJECT / "mac-app/main.cpp").read_bytes())
+        write_if_changed(work_dir / "src/renderer_options.h", (PROJECT / "renderer_options.h").read_bytes())
     except (OSError, ValueError) as exc:
         parser.exit(1, f"FAIL FIFA 19: {exc}\n")
 

@@ -182,6 +182,8 @@ local/build-mac/fifa19 --app.root="$PWD/local/mac-run" \
 
 **Performance HUD.** The panel shows FPS, the app's CPU share, GPU use, memory footprint and the iOS [thermal state](https://developer.apple.com/documentation/foundation/processinfo/thermalstate-swift.enum). The gear button opens the settings panel, where the HUD can be turned off.
 
+**Background shader compilation.** On, the default, new shaders compile in the background while the game plays; some draws still wait, and effects can briefly be missing or look wrong. Turning this switch off in the settings panel compiles each new shader before its first draw instead, which pauses that frame but draws it correctly. It takes effect after the game is fully closed and opened again.
+
 ## Performance
 
 Measured on an iPhone Duo with the direct Metal driver, in one session of about five minutes during which iOS reported the phone as hot throughout.
